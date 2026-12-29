@@ -31,6 +31,7 @@ import re
 import sys
 import time
 import unicodedata
+from urllib.parse import quote
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -40,6 +41,9 @@ FRONTEND_GAME = HERE.parent / 'biomedle' / 'src' / 'game'
 DEFAULT_OUT = HERE / 'regen_out'
 
 S3_BUCKET = 'biomedle-images'
+CF_DISTRIBUTION = 'E2VB70ZKVNR9QS'   # d1ff8d0pbal9ws.cloudfront.net serves S3_BUCKET to the game
+IMAGE_CACHE_CONTROL = 'public, max-age=86400'
+DEFAULT_JSON_DEST = HERE.parent / 'biomedle' / 'src' / 'game' / 'countryData.json'
 DDB_TABLE = 'country'
 AWS_REGION = 'us-west-2'
 
@@ -551,7 +555,8 @@ def cmd_upload(args):
     done, failed = [], []
     for k, img, item_path in plan:
         try:
-            put = dict(Bucket=S3_BUCKET, Key=f'{k}.jpg', Body=img.read_bytes(), ContentType='image/jpeg')
+            put = dict(Bucket=S3_BUCKET, Key=f'{k}.jpg', Body=img.read_bytes(), ContentType='image/jpeg',
+                       CacheControl=IMAGE_CACHE_CONTROL)
             if not args.overwrite:
                 put['IfNoneMatch'] = '*'
             s3.put_object(**put)
@@ -566,8 +571,35 @@ def cmd_upload(args):
             failed.append(k)
             print(f'  FAILED {k}: {code}{hint}')
     print(f'\n{len(done)} written, {len(failed)} failed')
+    if done and args.invalidate:
+        paths = ['/' + quote(f'{k}.jpg') for k in done]
+        if len(paths) > 100:
+            paths = ['/*']
+        cf = session.client('cloudfront')
+        r = cf.create_invalidation(DistributionId=args.invalidate, InvalidationBatch={
+            'Paths': {'Quantity': len(paths), 'Items': paths}, 'CallerReference': f'regen-{time.time()}'})
+        print(f'CloudFront invalidation {r["Invalidation"]["Id"]} for {len(paths)} path(s)')
+    elif done:
+        print(f'Images are cached by CloudFront for up to a day; pass --invalidate {CF_DISTRIBUTION} to refresh now.')
     if done:
-        print('Next: add the written keys to biomedle/src/game/answerPool.js.')
+        print('Next: export-json, then commit the JSON in the biomedle front end (the game reads data from it).')
+
+
+# ---------------------------------------------------------------- export-json
+
+def cmd_export_json(args):
+    """All items -> one compact JSON that the front end bundles: {key: {total_area, eco_data}}."""
+    out = Path(args.out)
+    report = json.loads((out / 'report.json').read_text())
+    keys = sorted(k for k, e in report.items() if e.get('status') in ('ok', 'warn'))
+    data = {}
+    for k in keys:
+        item = json.loads((out / 'items' / f'{k}.json').read_text())
+        eco = {b: round(v, 6) for b, v in item['eco_data'].items() if round(v, 6) > 0}
+        data[k] = {'total_area': round(item['total_area']), 'eco_data': eco}
+    dest = Path(args.dest)
+    dest.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':'), sort_keys=True) + '\n')
+    print(f'{len(data)} countries -> {dest} ({dest.stat().st_size:,} bytes)')
 
 
 def main():
@@ -588,10 +620,18 @@ def main():
     u.add_argument('--include-warnings', action='store_true', help='Also upload countries with warnings')
     u.add_argument('--overwrite', action='store_true', help='Replace existing S3 objects and DynamoDB items')
     u.add_argument('--confirm', action='store_true', help='Actually write to AWS')
+    u.add_argument('--invalidate', metavar='DISTRIBUTION_ID',
+                   help=f'Invalidate the written images in this CloudFront distribution (images: {CF_DISTRIBUTION})')
     u.add_argument('--out', default=str(DEFAULT_OUT))
 
+    e = sub.add_parser('export-json', help='local items -> one JSON for the front end bundle')
+    e.add_argument('--out', default=str(DEFAULT_OUT))
+    e.add_argument('--dest', default=str(DEFAULT_JSON_DEST))
+
     args = p.parse_args()
-    if args.cmd == 'generate':
+    if args.cmd == 'export-json':
+        cmd_export_json(args)
+    elif args.cmd == 'generate':
         if not args.project:
             sys.exit('generate needs --project (or env EE_PROJECT): a Cloud project registered for Earth Engine')
         cmd_generate(args)
