@@ -164,7 +164,7 @@ def load_frontend_targets():
         m = re.match(r"""^\s*(['"])(.*)\1\s*,?\s*$""", line)
         if m:
             pool.add(m.group(2).replace("\\'", "'"))
-    if len(keys) < 200 or len(pool) < 100:
+    if len(keys) < 190 or len(pool) < 100:
         sys.exit(f'Could not parse the front-end lists ({len(keys)} keys, {len(pool)} pool) in {FRONTEND_GAME}')
     return keys, pool
 
@@ -523,6 +523,10 @@ def cmd_upload(args):
         keys = [k.strip() for k in args.only.split(sep) if k.strip()]
     else:
         keys = [k for k, e in report.items() if e.get('status') in allowed]
+    game = set(load_frontend_targets()[0])
+    dropped = [k for k in keys if k not in game]
+    if dropped:
+        sys.exit(f'Not in the game (countries.js), refusing to upload: {", ".join(dropped)}')
     if not args.include_warnings:
         held = [k for k, e in report.items() if e.get('status') == 'warn' and k not in keys]
         if held:
@@ -591,7 +595,8 @@ def cmd_export_json(args):
     """All items -> one compact JSON that the front end bundles: {key: {total_area, eco_data}}."""
     out = Path(args.out)
     report = json.loads((out / 'report.json').read_text())
-    keys = sorted(k for k, e in report.items() if e.get('status') in ('ok', 'warn'))
+    game = set(load_frontend_targets()[0])  # only the game's 196 countries; never territories or leftovers
+    keys = sorted(k for k, e in report.items() if e.get('status') in ('ok', 'warn') and k in game)
     data = {}
     for k in keys:
         item = json.loads((out / 'items' / f'{k}.json').read_text())
