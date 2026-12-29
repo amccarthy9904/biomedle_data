@@ -4,10 +4,10 @@
 Two steps, run separately:
 
   generate  Earth Engine only. For each target country, renders the ecoregion map as a
-            JPEG and computes the biome shares and area. Writes everything to a local
+            transparent WebP and computes the biome shares and area. Writes everything to a local
             folder (default regen_out/) and never touches AWS.
 
-  upload    Reads that folder and writes images to s3://biomedle-images/<key>.jpg and
+  upload    Reads that folder and writes images to s3://biomedle-images/<key>.webp and
             items to the DynamoDB table 'country'. Prints what it would do unless you
             pass --confirm. Will not replace an existing object or item unless you also
             pass --overwrite.
@@ -47,6 +47,7 @@ DEFAULT_JSON_DEST = HERE.parent / 'biomedle' / 'src' / 'game' / 'countryData.jso
 DDB_TABLE = 'country'
 AWS_REGION = 'us-west-2'
 
+IMAGE_WEBP_QUALITY = 85     # lossy; lossless came out bigger than the JPEG (it keeps the JPEG noise)
 IMAGE_LONG_SIDE = 2048      # existing images are ~1800-2200 px wide
 STATS_TARGET_PIXELS = 4e6   # reduceRegion scale is picked so a country is ~this many pixels
 MAX_PARTS_PER_POLYGON_STATS = 1000   # antimeridian countries with more polygons use the 3832 mask
@@ -153,6 +154,24 @@ def norm(s):
     s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode()
     s = re.sub(r'[^a-z0-9]+', ' ', s.lower())
     return ' '.join(s.split())
+
+
+def jpeg_on_black_to_webp(jpeg_bytes):
+    """Earth Engine JPEG (country on black) -> transparent WebP bytes.
+
+    Alpha ramps from 0 at max channel 12 to 1 at 48 (darkest biome colour #304A00 has max 74),
+    and edge pixels are divided by alpha so they don't keep a dark fringe from the black.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    im = np.asarray(Image.open(io.BytesIO(jpeg_bytes)).convert('RGB')).astype(float)
+    a = np.clip((im.max(axis=2) - 12) / 36, 0, 1)
+    rgb = np.clip(im / np.maximum(a[..., None], 1e-3), 0, 255) * (a[..., None] > 0)
+    buf = io.BytesIO()
+    Image.fromarray(np.dstack([rgb, a * 255]).astype('uint8'), 'RGBA').save(
+        buf, format='WEBP', quality=IMAGE_WEBP_QUALITY, method=6)
+    return buf.getvalue()
 
 
 def load_frontend_targets():
@@ -273,7 +292,7 @@ def cmd_generate(args):
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
 
     for i, key in enumerate(targets, 1):
-        img_path = out / 'images' / f'{key}.jpg'
+        img_path = out / 'images' / f'{key}.webp'
         item_path = out / 'items' / f'{key}.json'
         prev = report.get(key, {})
         if not args.force and img_path.exists() and item_path.exists() \
@@ -416,7 +435,8 @@ def cmd_generate(args):
                 entry['warnings'].append(f'whole country painted {top_biome} (FILL_TOP_BIOME)')
             entry['biomes'] = {k: round(v, 4) for k, v in eco_data.items()}
 
-            # Map image: styled ecoregions masked to the country, black outside (like the old JPEGs)
+            # Map image: styled ecoregions masked to the country, black outside, then made
+            # transparent locally (jpeg_on_black_to_webp)
             thumb = {'dimensions': IMAGE_LONG_SIDE, 'format': 'jpg'}
             halo = ISLAND_HALO_PX if key in ISLAND_HALO else 0
             mid_cos = max(math.cos(mid_lat), 0.05)
@@ -481,13 +501,14 @@ def cmd_generate(args):
             resp = retry(lambda: requests.get(url, timeout=600), 'thumbnail download')
             if resp.status_code != 200 or not resp.content.startswith(b'\xff\xd8'):
                 raise RuntimeError(f'thumbnail HTTP {resp.status_code}: {resp.text[:300]}')
-            entry['image_bytes'] = len(resp.content)
+            webp = jpeg_on_black_to_webp(resp.content)
+            entry['image_bytes'] = len(webp)
 
             if entry['coverage'] < MIN_COVERAGE and not fill_color:
                 entry['warnings'].append(f'ecoregions cover only {entry["coverage"]:.0%} of the country')
 
             item = {'country': key, 'eco_data': eco_data, 'total_area': area_m2}
-            write_atomic(img_path, resp.content)
+            write_atomic(img_path, webp)
             write_atomic(item_path, json.dumps(item, indent=2, ensure_ascii=False))
             entry['status'] = 'warn' if entry['warnings'] else 'ok'
             top = ', '.join(f'{k} {v:.0%}' for k, v in list(eco_data.items())[:3])
@@ -534,7 +555,7 @@ def cmd_upload(args):
 
     plan = []
     for k in keys:
-        img = out / 'images' / f'{k}.jpg'
+        img = out / 'images' / f'{k}.webp'
         item = out / 'items' / f'{k}.json'
         if not (img.exists() and item.exists()):
             print(f'  {k}: missing files, skipped')
@@ -542,7 +563,7 @@ def cmd_upload(args):
         plan.append((k, img, item))
 
     mode = 'WRITE' if args.confirm else 'DRY RUN'
-    print(f'{mode}: {len(plan)} countries -> s3://{S3_BUCKET}/<key>.jpg and DynamoDB {DDB_TABLE} ({AWS_REGION})'
+    print(f'{mode}: {len(plan)} countries -> s3://{S3_BUCKET}/<key>.webp and DynamoDB {DDB_TABLE} ({AWS_REGION})'
           f'{", overwriting existing" if args.overwrite else ", never overwriting"}')
     for k, img, _ in plan:
         print(f'  {k}  ({img.stat().st_size:,} bytes)')
@@ -559,7 +580,7 @@ def cmd_upload(args):
     done, failed = [], []
     for k, img, item_path in plan:
         try:
-            put = dict(Bucket=S3_BUCKET, Key=f'{k}.jpg', Body=img.read_bytes(), ContentType='image/jpeg',
+            put = dict(Bucket=S3_BUCKET, Key=f'{k}.webp', Body=img.read_bytes(), ContentType='image/webp',
                        CacheControl=IMAGE_CACHE_CONTROL)
             if not args.overwrite:
                 put['IfNoneMatch'] = '*'
@@ -576,7 +597,7 @@ def cmd_upload(args):
             print(f'  FAILED {k}: {code}{hint}')
     print(f'\n{len(done)} written, {len(failed)} failed')
     if done and args.invalidate:
-        paths = ['/' + quote(f'{k}.jpg') for k in done]
+        paths = ['/' + quote(f'{k}.webp') for k in done]
         if len(paths) > 100:
             paths = ['/*']
         cf = session.client('cloudfront')
