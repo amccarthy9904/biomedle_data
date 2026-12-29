@@ -1,3 +1,8 @@
 creds
 scratch
 venv
+.venv
+regen_out/
+backup_live_*/
+backup_regen_out_*/
+__pycache__/
