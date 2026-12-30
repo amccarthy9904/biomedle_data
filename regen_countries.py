@@ -120,8 +120,14 @@ ISLAND_HALO = {
 REPLACE_WITH_NEAREST = {
     'saint kitts and nevis': 'Mangroves',
     'saint vincent and the grenadines': 'Mangroves',
+    'bahamas': 'Mangroves',
 }
 NEAREST_SEARCH_M = 50_000
+# ...except where satellite land cover (ESA WorldCover v200, 2021, 10 m) shows these classes there:
+# those pixels keep the named biome. Bahamas: RESOLVE 47% mangrove, WorldCover ~9% mangrove (class 95).
+KEEP_WHERE_WORLDCOVER = {
+    'bahamas': [95],
+}
 # The whole country is set to one biome, in the shares and the map (gaps included).
 # Barbados: RESOLVE says 100% "Caribbean shrublands" (desert), but rain is 1,140-2,160 mm a year
 # (FAO), rain/evaporation 0.98 (TerraClimate) and the island was once forested (checked 2026-12-29).
@@ -377,10 +383,18 @@ def cmd_generate(args):
                 nearest = ee.ImageCollection([
                     near.filter(ee.Filter.eq('BCODE', c)).distance(NEAREST_SEARCH_M, 10).multiply(-1).rename('d')
                     .addBands(ee.Image(c).toInt().rename('code')) for c in codes]).qualityMosaic('d').select('code')
-                c_biome = biome_img.where(biome_img.eq(wrong_code), nearest).rename('biome')
-                palette = [biome_colors.get(biome_names[c], DEFAULT_COLOR).lstrip('#') for c in codes]
-                c_rgb = c_biome.remap(codes, list(range(len(codes)))) \
-                    .visualize(min=0, max=max(len(codes) - 1, 1), palette=palette)
+                replace = biome_img.eq(wrong_code)
+                map_codes = codes
+                if key in KEEP_WHERE_WORLDCOVER:
+                    keep = KEEP_WHERE_WORLDCOVER[key]
+                    wc = ee.ImageCollection('ESA/WorldCover/v200').first().select('Map')
+                    replace = replace.And(wc.remap(keep, [1] * len(keep), 0).Not())
+                    map_codes = sorted(codes + [wrong_code])
+                    entry['kept_where_worldcover'] = keep
+                c_biome = biome_img.where(replace, nearest).rename('biome')
+                palette = [biome_colors.get(biome_names[c], DEFAULT_COLOR).lstrip('#') for c in map_codes]
+                c_rgb = c_biome.remap(map_codes, list(range(len(map_codes)))) \
+                    .visualize(min=0, max=max(len(map_codes) - 1, 1), palette=palette)
                 entry['replaced_with_nearest'] = wrong
             if key in WHOLE_COUNTRY_BIOME:
                 whole = WHOLE_COUNTRY_BIOME[key]
