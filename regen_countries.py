@@ -124,6 +124,12 @@ REPLACE_WITH_NEAREST = {
     'saint vincent and the grenadines': 'Mangroves',
 }
 NEAREST_SEARCH_M = 50_000
+# The whole country is set to one biome, in the shares and the map (gaps included).
+# Barbados: RESOLVE says 100% "Caribbean shrublands" (desert), but rain is 1,140-2,160 mm a year
+# (FAO), rain/evaporation 0.98 (TerraClimate) and the island was once forested (checked 2026-12-29).
+WHOLE_COUNTRY_BIOME = {
+    'barbados': 'Tropical & Subtropical Dry Broadleaf Forests',
+}
 # Countries painted in the top biome where no ecoregion covers them, without a halo.
 FILL_GAPS = {'macao'}
 # Small countries whose GAUL outline is coarse (14-340 vertices): use the detailed USDOS LSIB 2017
@@ -378,6 +384,12 @@ def cmd_generate(args):
                 c_rgb = c_biome.remap(codes, list(range(len(codes)))) \
                     .visualize(min=0, max=max(len(codes) - 1, 1), palette=palette)
                 entry['replaced_with_nearest'] = wrong
+            if key in WHOLE_COUNTRY_BIOME:
+                whole = WHOLE_COUNTRY_BIOME[key]
+                whole_code = next(c for c, n in biome_names.items() if n == whole)
+                c_biome = ee.Image(whole_code).toInt().rename('biome')
+                c_rgb = ee.Image(0).visualize(palette=[biome_colors.get(whole, DEFAULT_COLOR).lstrip('#')])
+                entry['whole_country_biome'] = whole
             grouped = ee.Reducer.sum().group(groupField=1, groupName='biome')
             base = ee.Image.pixelArea().addBands(c_biome)
             entry['parts'] = info['parts']
