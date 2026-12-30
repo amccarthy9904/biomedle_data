@@ -7,12 +7,12 @@ Two steps, run separately:
             transparent WebP and computes the biome shares and area. Writes everything to a local
             folder (default regen_out/) and never touches AWS.
 
-  upload    Reads that folder and writes images to s3://biomedle-images/<key>.webp and
-            items to the DynamoDB table 'country'. Prints what it would do unless you
-            pass --confirm. Will not replace an existing object or item unless you also
-            pass --overwrite.
+  upload    Reads that folder and writes images to s3://biomedle-images/<key>.webp. Prints
+            what it would do unless you pass --confirm. Will not replace an existing image
+            unless you also pass --overwrite. The biome shares reach the game through
+            export-json (countryData.json), not through AWS.
 
-Keys are the front end's country keys (biomedle/src/game/countries.js), so the API finds
+Keys are the front end's country keys (biomedle/src/game/countries.js), so the game finds
 what we write. By default the targets are the countries not in answerPool.js.
 
 Examples
@@ -33,7 +33,6 @@ import time
 import unicodedata
 from urllib.parse import quote
 from datetime import datetime, timezone
-from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -44,7 +43,6 @@ S3_BUCKET = 'biomedle-images'
 CF_DISTRIBUTION = 'E2VB70ZKVNR9QS'   # d1ff8d0pbal9ws.cloudfront.net serves S3_BUCKET to the game
 IMAGE_CACHE_CONTROL = 'public, max-age=86400'
 DEFAULT_JSON_DEST = HERE.parent / 'biomedle' / 'src' / 'game' / 'countryData.json'
-DDB_TABLE = 'country'
 AWS_REGION = 'us-west-2'
 
 IMAGE_WEBP_QUALITY = 85     # lossy; lossless came out bigger than the JPEG (it keeps the JPEG noise)
@@ -599,7 +597,7 @@ def cmd_upload(args):
         plan.append((k, img, item))
 
     mode = 'WRITE' if args.confirm else 'DRY RUN'
-    print(f'{mode}: {len(plan)} countries -> s3://{S3_BUCKET}/<key>.webp and DynamoDB {DDB_TABLE} ({AWS_REGION})'
+    print(f'{mode}: {len(plan)} countries -> s3://{S3_BUCKET}/<key>.webp ({AWS_REGION})'
           f'{", overwriting existing" if args.overwrite else ", never overwriting"}')
     for k, img, _ in plan:
         print(f'  {k}  ({img.stat().st_size:,} bytes)')
@@ -611,24 +609,20 @@ def cmd_upload(args):
     from botocore.exceptions import ClientError
     session = boto3.Session(profile_name=args.profile, region_name=AWS_REGION)
     s3 = session.client('s3')
-    table = session.resource('dynamodb').Table(DDB_TABLE)
 
     done, failed = [], []
-    for k, img, item_path in plan:
+    for k, img, _ in plan:
         try:
             put = dict(Bucket=S3_BUCKET, Key=f'{k}.webp', Body=img.read_bytes(), ContentType='image/webp',
                        CacheControl=IMAGE_CACHE_CONTROL)
             if not args.overwrite:
                 put['IfNoneMatch'] = '*'
             s3.put_object(**put)
-            item = json.loads(item_path.read_text(), parse_float=Decimal)
-            kw = {} if args.overwrite else {'ConditionExpression': 'attribute_not_exists(country)'}
-            table.put_item(Item=item, **kw)
             done.append(k)
             print(f'  wrote {k}')
         except ClientError as e:
             code = e.response.get('Error', {}).get('Code')
-            hint = ' (already exists; use --overwrite)' if code in ('PreconditionFailed', 'ConditionalCheckFailedException') else ''
+            hint = ' (already exists; use --overwrite)' if code == 'PreconditionFailed' else ''
             failed.append(k)
             print(f'  FAILED {k}: {code}{hint}')
     print(f'\n{len(done)} written, {len(failed)} failed')
@@ -676,11 +670,11 @@ def main():
     g.add_argument('--force', action='store_true', help='Redo countries already generated')
     g.add_argument('--out', default=str(DEFAULT_OUT))
 
-    u = sub.add_parser('upload', help='local files -> S3 + DynamoDB (dry run unless --confirm)')
+    u = sub.add_parser('upload', help='local map images -> S3 (dry run unless --confirm)')
     u.add_argument('--profile', help='AWS CLI profile with write access')
     u.add_argument('--only', help='Comma-separated keys to upload')
     u.add_argument('--include-warnings', action='store_true', help='Also upload countries with warnings')
-    u.add_argument('--overwrite', action='store_true', help='Replace existing S3 objects and DynamoDB items')
+    u.add_argument('--overwrite', action='store_true', help='Replace existing S3 objects')
     u.add_argument('--confirm', action='store_true', help='Actually write to AWS')
     u.add_argument('--invalidate', metavar='DISTRIBUTION_ID',
                    help=f'Invalidate the written images in this CloudFront distribution (images: {CF_DISTRIBUTION})')
