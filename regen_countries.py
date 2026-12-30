@@ -116,6 +116,14 @@ ISLAND_HALO = {
     'south georgia and the south sandwich islands', 'northern mariana islands',
     'cocos (keeling) islands',
 }
+# RESOLVE paints most of these islands as mangrove, but satellite land cover (ESA WorldCover 2021)
+# finds almost none (checked 2026-12-29: St Kitts and Nevis 71% vs ~0%, St Vincent 33% vs ~0%).
+# Every pixel of the named biome takes the nearest other biome, in both the shares and the map.
+REPLACE_WITH_NEAREST = {
+    'saint kitts and nevis': 'Mangroves',
+    'saint vincent and the grenadines': 'Mangroves',
+}
+NEAREST_SEARCH_M = 50_000
 # Countries painted in the top biome where no ecoregion covers them, without a halo.
 FILL_GAPS = {'macao'}
 # Small countries whose GAUL outline is coarse (14-340 vertices): use the detailed USDOS LSIB 2017
@@ -354,8 +362,24 @@ def cmd_generate(args):
             # own 4326 bounds (no polygon crosses 180; Kiribati 1 s). Many polygons (USA 35k,
             # Russia 1.4k): the country mask over its 3832 bounds (USA 37 s, Russia 12 s).
             mask = ee.Image(0).byte().paint(fc, 1)
+            c_biome, c_rgb = biome_img, eco_rgb
+            if key in REPLACE_WITH_NEAREST:
+                wrong = REPLACE_WITH_NEAREST[key]
+                wrong_code = next(c for c, n in biome_names.items() if n == wrong)
+                near = eco.filterBounds(geom)
+                codes = [int(c) for c in near.aggregate_array('BCODE').distinct().sort().getInfo() if c != wrong_code]
+                # One band per remaining biome: minus the distance to it, plus its code. The largest
+                # first band wins, so each wrong pixel gets the code of the nearest biome.
+                nearest = ee.ImageCollection([
+                    near.filter(ee.Filter.eq('BCODE', c)).distance(NEAREST_SEARCH_M, 10).multiply(-1).rename('d')
+                    .addBands(ee.Image(c).toInt().rename('code')) for c in codes]).qualityMosaic('d').select('code')
+                c_biome = biome_img.where(biome_img.eq(wrong_code), nearest).rename('biome')
+                palette = [biome_colors.get(biome_names[c], DEFAULT_COLOR).lstrip('#') for c in codes]
+                c_rgb = c_biome.remap(codes, list(range(len(codes)))) \
+                    .visualize(min=0, max=max(len(codes) - 1, 1), palette=palette)
+                entry['replaced_with_nearest'] = wrong
             grouped = ee.Reducer.sum().group(groupField=1, groupName='biome')
-            base = ee.Image.pixelArea().addBands(biome_img)
+            base = ee.Image.pixelArea().addBands(c_biome)
             entry['parts'] = info['parts']
             # Scattered islands (French Polynesia timed out): the bounding box is mostly ocean,
             # all scanned at 30 m. Per-polygon stats there too.
@@ -460,7 +484,7 @@ def cmd_generate(args):
                 pad = halo * px
                 thumb.update(crs='EPSG:4326', region=ee.Geometry.Rectangle(
                     [min(lons) - pad, min(lats) - pad, max(lons) + pad, max(lats) + pad], None, False))
-            src = fc.style(color=fill_color, fillColor=fill_color, width=0) if fill_color else eco_rgb
+            src = fc.style(color=fill_color, fillColor=fill_color, width=0) if fill_color else c_rgb
             if key in ISLAND_HALO or key in FILL_GAPS:
                 # Atolls are a pixel or two wide over thousands of km, and many have no ecoregion
                 # polygon. Under layer: each island grown by `halo` map pixels (a ground buffer sized
