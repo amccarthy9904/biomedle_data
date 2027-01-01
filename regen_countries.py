@@ -332,6 +332,7 @@ REPLACE_WITH_NEAREST = {
     'saint kitts and nevis': 'Mangroves',
     'saint vincent and the grenadines': 'Mangroves',
     'bahamas': 'Mangroves',
+    'grenada': 'Mangroves',   # Carriacou, with LSIB borders: 14.5 km2, WorldCover 0.12 (checked 2027-01-01)
 }
 NEAREST_SEARCH_M = 50_000
 # ...except where satellite land cover (ESA WorldCover v200, 2021, 10 m) shows these classes there:
@@ -344,6 +345,16 @@ KEEP_WHERE_WORLDCOVER = {
 # (FAO), rain/evaporation 0.98 (TerraClimate) and the island was once forested (checked 2026-12-29).
 WHOLE_COUNTRY_BIOME = {
     'barbados': 'Tropical & Subtropical Dry Broadleaf Forests',
+}
+# Map frame (west, south, east, north) with --borders lsib, where far islands or stray points of no size would shrink
+# the country on its own map (checked 2027-01-01). Only the picture: area and shares still count everything.
+MAP_FRAME = {
+    'portugal': (-9.52, 36.94, -6.17, 42.17),                      # not the Azores and Madeira
+    'australia': (112.89, -43.68, 153.66, -10.04),                 # not Macquarie and Lord Howe islands
+    'taiwan, province of china': (119.28, 21.88, 122.03, 25.32),   # not Kinmen, Matsu and Pratas
+    'united kingdom of great britain and northern ireland': (-8.66, 49.84, 1.79, 60.88),   # not Rockall
+    'georgia': (39.99, 41.03, 46.76, 43.61), 'kyrgyzstan': (69.23, 39.16, 80.25, 43.29),   # stray points
+    'azerbaijan': (44.74, 38.37, 50.64, 41.93), 'tajikistan': (67.32, 36.65, 75.17, 41.06),
 }
 # Countries painted in the top biome where no ecoregion covers them, without a halo.
 FILL_GAPS = {'macao'}
@@ -730,6 +741,10 @@ def cmd_generate(args):
                     [min(bx) - pad, min(by) - pad, max(bx) + pad, max(by) + pad], crs, False))
                 entry['warnings'].append(f'rendered in {crs}, check the image')
             else:
+                if use_lsib and key in MAP_FRAME:
+                    w, s_, e_, n_ = MAP_FRAME[key]
+                    lons, lats = [w, e_], [s_, n_]
+                    entry['map_frame'] = MAP_FRAME[key]
                 px = max(max(lons) - min(lons), max(lats) - min(lats)) / IMAGE_LONG_SIDE   # degrees per pixel
                 halo_m = halo * px * 111e3 * mid_cos   # w pixels east-west (a little less north-south)
                 pad = halo * px
@@ -891,7 +906,7 @@ def cmd_export_json(args):
     """All items -> one compact JSON that the front end bundles: {key: {total_area, eco_data}}."""
     out = Path(args.out)
     report = json.loads((out / 'report.json').read_text())
-    game = set(load_frontend_targets()[0])  # only the game's 196 countries; never territories or leftovers
+    game = set(load_frontend_targets()[0])  # only the game's countries; never territories or leftovers
     keys = sorted(k for k, e in report.items() if e.get('status') in ('ok', 'warn') and k in game)
     data = {}
     for k in keys:
