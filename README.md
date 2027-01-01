@@ -16,4 +16,4 @@ This repo builds the country data the game uses: each country's biome shares and
 
 Run `python regen_countries.py <command> --help` for options. Earth Engine needs an authenticated Google account (`earthengine authenticate`).
 
-`get_data.py`, `tiff_to_png.py` and `montenegro.py` are from the first version of the pipeline. Its `img_tif/` and `img_png/` image folders were deleted on 2026-12-29.
+Set up with `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
