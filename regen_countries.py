@@ -49,6 +49,7 @@ IMAGE_WEBP_QUALITY = 85     # lossy; lossless came out bigger than the JPEG (it 
 IMAGE_LONG_SIDE = 2048      # existing images are ~1800-2200 px wide
 STATS_TARGET_PIXELS = 4e6   # reduceRegion scale is picked so a country is ~this many pixels
 MAX_PARTS_PER_POLYGON_STATS = 1000   # antimeridian countries with more polygons use the 3832 mask
+PARTS_PER_BATCH = 8        # polygons per request in the per-polygon stats
 THUMB_CRS = {'antarctica': 'EPSG:3031'}   # map projection overrides (default for antimeridian: EPSG:3832)
 SPARSE_BBOX_RATIO = 50     # bounding box > this x country area: per-polygon stats (scattered islands)
 MIN_COVERAGE = 0.80         # warn if ecoregion polygons cover less of the country than this
@@ -88,6 +89,216 @@ GAUL_ALIASES = {
     'virgin islands, british': ['British Virgin Islands'],
     'virgin islands, u.s.': ['United States Virgin Islands'],
     'bonaire, sint eustatius and saba': ['Bonaire, Sint Eustatius and Saba', 'Netherlands Antilles'],
+}
+
+# Published land areas in km2, used with --borders lsib: LSIB misses or misdraws many small islands here.
+# World Bank, Land area (AG.LND.TOTL.K2), 2024 values, read 2027-01-01. CC BY 4.0, source data from FAO.
+PUBLISHED_LAND_KM2 = {
+    'kiribati': 811, 'maldives': 298, 'marshall islands': 181, 'mauritius': 2000, 'palau': 460,
+    'micronesia, federated states of': 701, 'seychelles': 457, 'tonga': 720, 'tuvalu': 26,
+}
+
+# Front-end key -> USDOS LSIB 2017 COUNTRY_NA(s), used by --borders lsib (US public domain).
+# The disputed areas LSIB lists on their own are in no country here. Kosovo is its own country
+# in the game (2027-01-01) and is not in GAUL, so it needs --borders lsib.
+LSIB_NAMES = {
+    'afghanistan': ['Afghanistan'],
+    'albania': ['Albania'],
+    'algeria': ['Algeria'],
+    'andorra': ['Andorra'],
+    'angola': ['Angola'],
+    'antigua and barbuda': ['Antigua & Barbuda'],
+    'argentina': ['Argentina'],
+    'armenia': ['Armenia'],
+    'australia': ['Australia'],
+    'austria': ['Austria'],
+    'azerbaijan': ['Azerbaijan'],
+    'bahamas': ['Bahamas, The'],
+    'bahrain': ['Bahrain'],
+    'bangladesh': ['Bangladesh'],
+    'barbados': ['Barbados'],
+    'belarus': ['Belarus'],
+    'belgium': ['Belgium'],
+    'belize': ['Belize'],
+    'benin': ['Benin'],
+    'bhutan': ['Bhutan'],
+    'bolivia, plurinational state of': ['Bolivia'],
+    'bosnia and herzegovina': ['Bosnia & Herzegovina'],
+    'botswana': ['Botswana'],
+    'brazil': ['Brazil'],
+    'brunei darussalam': ['Brunei'],
+    'bulgaria': ['Bulgaria'],
+    'burkina faso': ['Burkina Faso'],
+    'burundi': ['Burundi'],
+    'cabo verde': ['Cabo Verde'],
+    'cambodia': ['Cambodia'],
+    'cameroon': ['Cameroon'],
+    'canada': ['Canada'],
+    'central african republic': ['Central African Rep'],
+    'chad': ['Chad'],
+    'chile': ['Chile'],
+    'china': ['China'],
+    'colombia': ['Colombia'],
+    'comoros': ['Comoros'],
+    'congo': ['Congo, Rep of the'],
+    'congo, democratic republic of the': ['Congo, Dem Rep of the'],
+    'costa rica': ['Costa Rica'],
+    'croatia': ['Croatia'],
+    'cuba': ['Cuba'],
+    'cyprus': ['Cyprus'],
+    'czechia': ['Czechia'],
+    "côte d'ivoire": ["Cote d'Ivoire"],
+    'denmark': ['Denmark'],
+    'djibouti': ['Djibouti'],
+    'dominica': ['Dominica'],
+    'dominican republic': ['Dominican Republic'],
+    'ecuador': ['Ecuador'],
+    'egypt': ['Egypt'],
+    'el salvador': ['El Salvador'],
+    'equatorial guinea': ['Equatorial Guinea'],
+    'eritrea': ['Eritrea'],
+    'estonia': ['Estonia'],
+    'eswatini': ['Swaziland'],
+    'ethiopia': ['Ethiopia'],
+    'fiji': ['Fiji'],
+    'finland': ['Finland'],
+    'france': ['France'],
+    'gabon': ['Gabon'],
+    'gambia': ['Gambia, The'],
+    'georgia': ['Georgia'],
+    'germany': ['Germany'],
+    'ghana': ['Ghana'],
+    'greece': ['Greece'],
+    'grenada': ['Grenada'],
+    'guatemala': ['Guatemala'],
+    'guinea': ['Guinea'],
+    'guinea-bissau': ['Guinea-Bissau'],
+    'guyana': ['Guyana'],
+    'haiti': ['Haiti'],
+    'holy see': ['Vatican City'],
+    'honduras': ['Honduras'],
+    'hungary': ['Hungary'],
+    'iceland': ['Iceland'],
+    'india': ['India'],
+    'indonesia': ['Indonesia'],
+    'iran, islamic republic of': ['Iran'],
+    'iraq': ['Iraq'],
+    'ireland': ['Ireland'],
+    'israel': ['Israel'],
+    'italy': ['Italy'],
+    'jamaica': ['Jamaica'],
+    'japan': ['Japan'],
+    'jordan': ['Jordan'],
+    'kazakhstan': ['Kazakhstan'],
+    'kenya': ['Kenya'],
+    'kiribati': ['Kiribati'],
+    "korea, democratic people's republic of": ['Korea, North'],
+    'korea, republic of': ['Korea, South'],
+    'kosovo': ['Kosovo'],
+    'kuwait': ['Kuwait'],
+    'kyrgyzstan': ['Kyrgyzstan'],
+    "lao people's democratic republic": ['Laos'],
+    'latvia': ['Latvia'],
+    'lebanon': ['Lebanon'],
+    'lesotho': ['Lesotho'],
+    'liberia': ['Liberia'],
+    'libya': ['Libya'],
+    'liechtenstein': ['Liechtenstein'],
+    'lithuania': ['Lithuania'],
+    'luxembourg': ['Luxembourg'],
+    'madagascar': ['Madagascar'],
+    'malawi': ['Malawi'],
+    'malaysia': ['Malaysia'],
+    'maldives': ['Maldives'],
+    'mali': ['Mali'],
+    'malta': ['Malta'],
+    'marshall islands': ['Marshall Is'],
+    'mauritania': ['Mauritania'],
+    'mauritius': ['Mauritius'],
+    'mexico': ['Mexico'],
+    'micronesia, federated states of': ['Micronesia, Fed States of'],
+    'moldova, republic of': ['Moldova'],
+    'monaco': ['Monaco'],
+    'mongolia': ['Mongolia'],
+    'montenegro': ['Montenegro'],
+    'morocco': ['Morocco'],
+    'mozambique': ['Mozambique'],
+    'myanmar': ['Burma'],
+    'namibia': ['Namibia'],
+    'nauru': ['Nauru'],
+    'nepal': ['Nepal'],
+    'netherlands': ['Netherlands'],
+    'new zealand': ['New Zealand'],
+    'nicaragua': ['Nicaragua'],
+    'niger': ['Niger'],
+    'nigeria': ['Nigeria'],
+    'north macedonia': ['Macedonia'],
+    'norway': ['Norway'],
+    'oman': ['Oman'],
+    'pakistan': ['Pakistan'],
+    'palau': ['Palau'],
+    'palestine, state of': ['West Bank (disp)', 'Gaza Strip (disp)'],
+    'panama': ['Panama'],
+    'papua new guinea': ['Papua New Guinea'],
+    'paraguay': ['Paraguay'],
+    'peru': ['Peru'],
+    'philippines': ['Philippines'],
+    'poland': ['Poland'],
+    'portugal': ['Portugal', 'Portugal [Azores]', 'Portugal [Madeira Is]'],
+    'qatar': ['Qatar'],
+    'romania': ['Romania'],
+    'russia': ['Russia'],
+    'rwanda': ['Rwanda'],
+    'saint kitts and nevis': ['St Kitts & Nevis'],
+    'saint lucia': ['St Lucia'],
+    'saint vincent and the grenadines': ['St Vincent & the Grenadines'],
+    'samoa': ['Samoa'],
+    'san marino': ['San Marino'],
+    'sao tome and principe': ['Sao Tome & Principe'],
+    'saudi arabia': ['Saudi Arabia'],
+    'senegal': ['Senegal'],
+    'serbia': ['Serbia'],
+    'seychelles': ['Seychelles'],
+    'sierra leone': ['Sierra Leone'],
+    'singapore': ['Singapore'],
+    'slovakia': ['Slovakia'],
+    'slovenia': ['Slovenia'],
+    'solomon islands': ['Solomon Is'],
+    'somalia': ['Somalia'],
+    'south africa': ['South Africa'],
+    'south sudan': ['South Sudan'],
+    'spain': ['Spain', 'Spain [Canary Is]', 'Spain [Plazas de Soberania]'],
+    'sri lanka': ['Sri Lanka'],
+    'sudan': ['Sudan'],
+    'suriname': ['Suriname'],
+    'sweden': ['Sweden'],
+    'switzerland': ['Switzerland'],
+    'syrian arab republic': ['Syria'],
+    'taiwan, province of china': ['Taiwan'],
+    'tajikistan': ['Tajikistan'],
+    'tanzania, united republic of': ['Tanzania'],
+    'thailand': ['Thailand'],
+    'timor-leste': ['Timor-Leste'],
+    'togo': ['Togo'],
+    'tonga': ['Tonga'],
+    'trinidad and tobago': ['Trinidad & Tobago'],
+    'tunisia': ['Tunisia'],
+    'turkmenistan': ['Turkmenistan'],
+    'tuvalu': ['Tuvalu'],
+    'türkiye': ['Turkey'],
+    'uganda': ['Uganda'],
+    'ukraine': ['Ukraine'],
+    'united arab emirates': ['United Arab Emirates'],
+    'united kingdom of great britain and northern ireland': ['United Kingdom'],
+    'united states of america': ['United States'],
+    'uruguay': ['Uruguay'],
+    'uzbekistan': ['Uzbekistan'],
+    'vanuatu': ['Vanuatu'],
+    'venezuela, bolivarian republic of': ['Venezuela'],
+    'viet nam': ['Vietnam'],
+    'yemen': ['Yemen'],
+    'zambia': ['Zambia'],
+    'zimbabwe': ['Zimbabwe'],
 }
 
 # Countries no RESOLVE ecoregion polygon touches (small islands outside its coastline).
@@ -309,6 +520,13 @@ def cmd_generate(args):
     report_path = out / 'report.json'
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
 
+    use_lsib = args.borders == 'lsib'
+    lsib_all = ee.FeatureCollection('USDOS/LSIB/2017')
+    if use_lsib:
+        unmapped = [k for k in targets if k not in LSIB_NAMES]
+        if unmapped:
+            sys.exit(f'No LSIB name for {unmapped}')
+
     for i, key in enumerate(targets, 1):
         img_path = out / 'images' / f'{key}.webp'
         item_path = out / 'items' / f'{key}.json'
@@ -321,10 +539,14 @@ def cmd_generate(args):
         entry = {'key': key, 'warnings': [], 'style': STYLE_VERSION}
         report[key] = entry
         try:
-            # Resolve GAUL names
-            wanted = GAUL_ALIASES.get(key, [key])
-            names = sorted({by_norm[norm(n)] for n in wanted if norm(n) in by_norm})
-            entry['gaul_names'] = names
+            # Resolve boundary names
+            if use_lsib:
+                names = LSIB_NAMES[key]
+                entry['boundary'] = 'USDOS/LSIB/2017: ' + ', '.join(names)
+            else:
+                wanted = GAUL_ALIASES.get(key, [key])
+                names = sorted({by_norm[norm(n)] for n in wanted if norm(n) in by_norm})
+                entry['gaul_names'] = names
             if not names:
                 entry['status'] = 'unresolved'
                 entry['suggestions'] = difflib.get_close_matches(norm(key), list(by_norm), n=3, cutoff=0.5)
@@ -332,14 +554,15 @@ def cmd_generate(args):
                 print(f'    no GAUL match; suggestions: {entry["suggestions"]}')
                 continue
 
-            fc = gaul.filter(ee.Filter.inList('ADM0_NAME', names))
+            fc = lsib_all.filter(ee.Filter.inList('COUNTRY_NA', names)) if use_lsib \
+                else gaul.filter(ee.Filter.inList('ADM0_NAME', names))
             geom = fc.geometry()   # union of every matching feature (the old script kept only one)
-            if key in LSIB_DETAIL:
+            if key in LSIB_DETAIL and not use_lsib:
                 geom = ee.FeatureCollection('USDOS/LSIB/2017') \
                     .filter(ee.Filter.inList('COUNTRY_NA', LSIB_DETAIL[key])).geometry()
                 fc = ee.FeatureCollection([ee.Feature(geom)])
                 entry['boundary'] = 'USDOS/LSIB/2017: ' + ', '.join(LSIB_DETAIL[key])
-            if key in CLIP_TO_LSIB:
+            if key in CLIP_TO_LSIB and not use_lsib:
                 # GAUL includes the country's Caspian Sea sector; keep only the land inside LSIB.
                 lsib = ee.FeatureCollection('USDOS/LSIB_SIMPLE/2017') \
                     .filter(ee.Filter.eq('country_na', CLIP_TO_LSIB[key])).geometry()
@@ -433,7 +656,11 @@ def cmd_generate(args):
                     return base.updateMask(m).reduceRegion(
                         reducer=grouped, geometry=f.geometry().bounds(maxError=1000), scale=scale,
                         maxPixels=1e12, tileScale=4).get('groups')
-                group_list = retry(lambda: geom.geometries().map(per_part).flatten().getInfo(), 'biome shares')
+                # In batches: all 38 LSIB polygons of Kiribati at once hit "Too many concurrent aggregations"
+                part_list, group_list = geom.geometries(), []
+                for start in range(0, info['parts'], PARTS_PER_BATCH):
+                    batch = part_list.slice(start, start + PARTS_PER_BATCH)
+                    group_list += retry(lambda: batch.map(per_part).flatten().getInfo(), 'biome shares')
             else:
                 if crosses_180:
                     entry['stats_method'] = 'mask-3832'
@@ -555,6 +782,10 @@ def cmd_generate(args):
             if entry['coverage'] < MIN_COVERAGE and not fill_color:
                 entry['warnings'].append(f'ecoregions cover only {entry["coverage"]:.0%} of the country')
 
+            if use_lsib and key in PUBLISHED_LAND_KM2:
+                entry['measured_km2'], entry['area_km2'] = entry['area_km2'], PUBLISHED_LAND_KM2[key]
+                entry['area_source'] = 'World Bank AG.LND.TOTL.K2'
+                area_m2 = PUBLISHED_LAND_KM2[key] * 1e6
             item = {'country': key, 'eco_data': eco_data, 'total_area': area_m2}
             write_atomic(img_path, webp)
             write_atomic(item_path, json.dumps(item, indent=2, ensure_ascii=False))
@@ -682,6 +913,8 @@ def main():
     g.add_argument('--only', help='Comma-separated front-end keys instead of all missing ones')
     g.add_argument('--all', action='store_true', help='Every front-end country, not only the missing ones')
     g.add_argument('--force', action='store_true', help='Redo countries already generated')
+    g.add_argument('--borders', choices=['gaul', 'lsib'], default='gaul',
+                   help='Country boundaries: FAO GAUL 2015 (non-commercial only) or USDOS LSIB 2017 (public domain)')
     g.add_argument('--out', default=str(DEFAULT_OUT))
 
     u = sub.add_parser('upload', help='local map images -> S3 (dry run unless --confirm)')
